@@ -277,7 +277,18 @@ class SelectionModal(ModalScreen[str | None]):
         )
 
     def on_mount(self) -> None:
+        self._apply_height_caps()
         self.query_one("#selection-list", OptionList).focus()
+
+    def on_resize(self) -> None:
+        self._apply_height_caps()
+
+    def _apply_height_caps(self) -> None:
+        height = self.app.size.height or 24
+        self.query_one(".selection-dialog").styles.max_height = max(6, height)
+        self.query_one("#selection-list", OptionList).styles.max_height = min(
+            18, max(2, height - 5)
+        )
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         if not self._items:
@@ -319,8 +330,20 @@ class TextPopupModal(ModalScreen[None]):
         )
 
     def on_mount(self) -> None:
+        self._apply_height_caps()
         self.query_one("#popup-scroll", VerticalScroll).focus()
         self.call_after_refresh(self._update_scroll_hint)
+
+    def on_resize(self) -> None:
+        self._apply_height_caps()
+        self.call_after_refresh(self._update_scroll_hint)
+
+    def _apply_height_caps(self) -> None:
+        height = self.app.size.height or 24
+        self.query_one(".popup-dialog").styles.max_height = min(34, max(7, height))
+        self.query_one("#popup-scroll", VerticalScroll).styles.max_height = min(
+            28, max(2, height - 6)
+        )
 
     def _update_scroll_hint(self) -> None:
         scroll = self.query_one("#popup-scroll", VerticalScroll)
@@ -563,8 +586,11 @@ class LiveTUI(App[None]):
     def _post_ui(self, fn: Callable[..., Any], *args: Any) -> None:
         if threading.get_ident() == self._thread_id:
             fn(*args)
-        else:
-            self.call_from_thread(fn, *args)
+        elif self.is_running:
+            try:
+                self.call_from_thread(fn, *args)
+            except RuntimeError:
+                pass
 
     def _focus_input(self) -> None:
         if not self.is_mounted:
@@ -647,6 +673,15 @@ class LiveTUI(App[None]):
         before = event.value[: event.input.cursor_position]
         self._refresh_completions(before, select_first=False)
 
+    def _set_input_value(
+        self, inp: LiveInput, value: str, cursor_position: int | None = None
+    ) -> None:
+        if inp.value != value:
+            self._suppress_completion_refresh = True
+            inp.value = value
+        if cursor_position is not None:
+            inp.cursor_position = cursor_position
+
     def on_input_submitted(self, event: Input.Submitted) -> None:
         if event.input.id != "command-input":
             return
@@ -656,8 +691,7 @@ class LiveTUI(App[None]):
             self._history.append(text)
         self._history_index = None
         self._history_draft = ""
-        self._suppress_completion_refresh = True
-        event.input.value = ""
+        self._set_input_value(event.input, "")
         self._update_signature_hint("")
         self._submit(text)
 
@@ -731,9 +765,7 @@ class LiveTUI(App[None]):
         after = inp.value[pos:]
         start = max(0, pos - item.replace_len)
         new_before = before[:start] + item.insert_text
-        self._suppress_completion_refresh = True
-        inp.value = new_before + after
-        inp.cursor_position = len(new_before)
+        self._set_input_value(inp, new_before + after, cursor_position=len(new_before))
         self.hide_completions()
         self._update_signature_hint(inp.value)
         return True
@@ -759,9 +791,7 @@ class LiveTUI(App[None]):
             else:
                 self._history_index = None
                 value = self._history_draft
-        self._suppress_completion_refresh = True
-        inp.value = value
-        inp.cursor_position = len(value)
+        self._set_input_value(inp, value, cursor_position=len(value))
         self._update_signature_hint(value)
 
     # -- Overlays / Modals ------------------------------------------------------
@@ -815,9 +845,7 @@ class LiveTUI(App[None]):
             return
         inp = self.query_one("#command-input", LiveInput)
         text = f"{keyword} "
-        self._suppress_completion_refresh = True
-        inp.value = text
-        inp.cursor_position = len(text)
+        self._set_input_value(inp, text, cursor_position=len(text))
         self._update_signature_hint(text)
 
     def action_toggle_nl(self) -> None:
@@ -840,9 +868,13 @@ class LiveTUI(App[None]):
         if self._busy:
             self._info(_BUSY_MESSAGE)
             return
+        lowered = text.lower()
+        is_quit = lowered in ("/quit", "/exit", "quit", "exit") or lowered.startswith(("/quit ", "/exit "))
+        if not is_quit:
+            self._quit_armed = False
         if text.startswith("/"):
             self._handle_command(text)
-        elif text.lower() in ("quit", "exit"):
+        elif lowered in ("quit", "exit"):
             self._handle_command("/quit")
         elif self._nl_mode:
             self._run_nl_async(text)
@@ -871,6 +903,7 @@ class LiveTUI(App[None]):
         finally:
             self._busy = False
             self._refresh_entry(pending)
+            self._update_status_bar()
 
     # -- Natural-language mode --------------------------------------------------
 
@@ -1053,6 +1086,7 @@ class LiveTUI(App[None]):
         finally:
             self._busy = False
             self._refresh_entry(pending)
+            self._update_status_bar()
 
     def _cmd_help(self, _arg: str) -> None:
         self.open_popup("Help", _HELP_TEXT)

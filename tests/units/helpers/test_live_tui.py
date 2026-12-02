@@ -162,9 +162,14 @@ async def test_help_popup_fits_a_short_terminal_by_scrolling():
         await pilot.press(*"/help", "enter")
         await pilot.pause()
         assert isinstance(app.screen, TextPopupModal)
+        dlg = app.screen.query_one(".popup-dialog")
         scroll = app.screen.query_one("#popup-scroll", VerticalScroll)
+        hint = app.screen.query_one("#popup-hint", Static)
+        assert dlg.region.y >= 0
+        assert dlg.region.bottom <= 12
+        assert hint.region.bottom <= 12
         assert scroll.max_scroll_y > 0
-        assert app.screen.query_one("#popup-hint", Static).display is True
+        assert hint.display is True
 
         for _ in range(10):
             await pilot.press("pagedown")
@@ -432,3 +437,35 @@ def test_live_main_runs_textual_tui_under_stderr_redirect(tmp_path, monkeypatch)
     live_mod.live_main(str(tmp_path))
 
     assert [name for name, _val in events_seen] == ["init", "tui_init", "tui_run", "teardown"]
+
+
+async def test_empty_submit_keeps_next_keystroke_completions_working():
+    ctrl = _StubController()
+    app = LiveTUI(ctrl)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await app.workers.wait_for_complete()
+        menu = app.query_one("#completions", OptionList)
+
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.press(*"pre")
+        await pilot.pause()
+        assert menu.display is True
+
+
+async def test_running_command_after_quit_warning_rearms_unsaved_guard():
+    ctrl = _StubController(saved=False, recorded=[("launch_app", [])])
+    app = LiveTUI(ctrl)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await app.workers.wait_for_complete()
+        await pilot.press(*"/quit", "enter")
+        await pilot.pause()
+        assert app.is_running is True
+
+        await pilot.press(*"launch_app", "enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        await pilot.press(*"/quit", "enter")
+        await pilot.pause()
+        assert app.is_running is True
